@@ -1,0 +1,45 @@
+# Trellis Tool Registry (Phases 0-2)
+# Tools are declaratively registered here and bound to agents via config/agents.yaml.
+
+tools:
+  calculator:
+    name: calculator
+    display_name: Safe Math Calculator
+    category: computation
+    enabled: true
+    risk_level: low
+    description: >
+      Evaluates mathematical expressions safely using a recursive-descent parser.
+      Supports +, -, *, /, ^, %, parentheses, and functions: sqrt, abs, round, floor,
+      ceil, pow, min, max, log, ln, sin, cos, tan, plus constants pi and e.
+
+  web_search:
+    name: web_search
+    display_name: Grounded Search
+    category: research
+    enabled: true
+    risk_level: low
+    description: >
+      Searches live web knowledge via grounded search and returns concise factual
+      summaries with verifiable source citations.
+
+  file_reader:
+    name: file_reader
+    display_name: Workspace File Reader
+    category: inspection
+    enabled: true
+    risk_level: low
+    description: >
+      Reads allowlisted project files (config/, app/, README.md, docker-compose.yml,
+      package.json, Dockerfile) or lists workspace directories safely within the project sandbox.
+
+  code_analyzer:
+    name: code_analyzer
+    display_name: Code & JSON Analyzer
+    category: analysis
+    enabled: true
+    risk_level: low
+    description: >
+      Performs deterministic static inspection on code snippets or JSON payloads:
+      line/token metrics, syntax/JSON validation, function & import extraction, and
+      basic security hygiene checks (eval, hardcoded secrets, unsafe HTML).

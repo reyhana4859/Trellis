@@ -1,0 +1,36 @@
+# Trellis — Agent Orchestration System
+# Phase 0-2 runnable container stack (Phases 4-7 Postgres, Chroma, Redis services scaffolded below)
+
+services:
+  trellis:
+    build: .
+    container_name: trellis-orchestrator
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      - PORT=3000
+      - LOG_LEVEL=info
+      - DEFAULT_LLM_PROVIDER=gemini
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # Upcoming Phase 4-5 persistence & queue services (uncomment in Phase 4/5):
+  # redis:
+  #   image: redis:7-alpine
+  #   ports: ["6379:6379"]
+  # postgres:
+  #   image: postgres:16-alpine
+  #   environment:
+  #     POSTGRES_DB: trellis
+  #     POSTGRES_USER: trellis
+  #     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+  #   ports: ["5432:5432"]
+  # chroma:
+  #   image: chromadb/chroma:latest
+  #   ports: ["8000:8000"]

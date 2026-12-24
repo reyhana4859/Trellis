@@ -1,0 +1,6 @@
+{
+  "name": "Trellis — Agent Orchestration System",
+  "description": "Multi-agent orchestration platform implementing Phase 0 Foundation, Phase 1 Single Agent + Tools, and Phase 2 Supervisor + Specialist Delegation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
