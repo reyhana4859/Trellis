@@ -17,6 +17,7 @@ export interface AgentRunOptions {
   maxIterations?: number;
   onToolCall?: (trace: ToolCallTrace) => void;
   onStep?: (step: AgentTraceStep) => void;
+  deferToolExecution?: boolean;
 }
 
 /**
@@ -112,6 +113,26 @@ export class BaseAgent {
             data: { length: finalAnswer.length },
           });
           break;
+        }
+
+        // Phase 6 LangGraph agents may only propose actions. The graph risk gate owns execution.
+        if (options.deferToolExecution) {
+          const action_proposals = turn.functionCalls.map((call) => ({
+            action: call.name,
+            args: call.arguments ?? {},
+            confidence: null,
+          }));
+          for (const proposal of action_proposals) {
+            recordStep({ type: "tool_call", iteration, agent: this.config.name,
+              summary: `Proposed action '${proposal.action}' (awaiting risk gate)`, data: proposal.args });
+          }
+          return {
+            run_id: runId, agent: this.config.name, agent_display_name: this.config.display_name,
+            provider: this.config.provider, model: this.config.model, task: options.task,
+            status: "completed", final_answer: "Action proposal(s) returned to the LangGraph risk gate.",
+            iterations: iteration, tool_calls: [], steps, duration_ms: Date.now() - started,
+            created_at: new Date(started).toISOString(), action_proposals,
+          };
         }
 
         // Execute all requested tool calls in parallel and feed results back into the next turn
