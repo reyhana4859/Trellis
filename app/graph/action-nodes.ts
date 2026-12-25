@@ -9,6 +9,9 @@ export interface ActionNodeDependencies {
   executeAction?: (action: string, args: Record<string, unknown>) => Promise<unknown>;
   confidenceThreshold?: number;
   maxReplans?: number;
+  createEscalation?: typeof createEscalation;
+  claimActionExecution?: typeof claimActionExecution;
+  finishActionExecution?: typeof finishActionExecution;
 }
 const defaultExecutor = async (action: string, args: Record<string, unknown>) => {
   const result = await executeTool(action, args);
@@ -19,19 +22,22 @@ const entry = (decision: string, reason?: string) => ({ at: new Date().toISOStri
 
 export function createActionNodes(deps: ActionNodeDependencies = {}) {
   const execute = deps.executeAction ?? defaultExecutor;
+  const saveEscalation = deps.createEscalation ?? createEscalation;
+  const claimExecution = deps.claimActionExecution ?? claimActionExecution;
+  const finishExecution = deps.finishActionExecution ?? finishActionExecution;
   const riskGate = async (state: TrellisGraphState) => {
     const completed = new Set(state.action_results.map(item => item.proposal_id));
     const proposal = state.proposed_actions.find(item => !completed.has(item.proposal_id));
     if (!proposal) return { current_action: null, review_reason: "", review_decision: "" as const };
     const risk = evaluateActionRisk(proposal, { threshold: deps.confidenceThreshold });
-    return { current_action: proposal, review_reason: risk.reason, review_decision: "" as const };
+    return { current_action: proposal, review_reason: risk.reason, action_requires_review: risk.requires_review, review_decision: "" as const };
   };
   const humanReview = async (state: TrellisGraphState, config: { configurable?: { thread_id?: string } }) => {
     const proposal = state.current_action;
     if (!proposal) throw new Error("Human review was reached without a current action.");
     const threadId = config.configurable?.thread_id;
     if (!threadId) throw new Error("A stable thread_id is required for human review.");
-    const escalation = await createEscalation({
+    const escalation = await saveEscalation({
       id: randomUUID(), run_id: state.run_id, thread_id: threadId,
       proposal, reason: state.review_reason,
     });
@@ -71,15 +77,15 @@ export function createActionNodes(deps: ActionNodeDependencies = {}) {
     const wasReviewed = state.review_decision === "approved";
     const risk = evaluateActionRisk(proposal, { threshold: deps.confidenceThreshold });
     if (risk.requires_review && !wasReviewed) throw new Error("Blocked: risky action did not receive human approval.");
-    const claim = await claimActionExecution(proposal.proposal_id);
+    const claim = await claimExecution(proposal.proposal_id);
     if (!claim.claimed) return { action_results: [{ proposal_id: proposal.proposal_id, status: "executed" as const, result: claim.result }], current_action: null, review_decision: "" as const };
     try {
       const result = await execute(proposal.action, proposal.args);
-      await finishActionExecution(proposal.proposal_id, result);
+      await finishExecution(proposal.proposal_id, result);
       return { action_results: [{ proposal_id: proposal.proposal_id, status: "executed" as const, result }], current_action: null, review_decision: "" as const, decisions: [entry("action_executed", proposal.action)] };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await finishActionExecution(proposal.proposal_id, null, message);
+      await finishExecution(proposal.proposal_id, null, message);
       return { action_results: [{ proposal_id: proposal.proposal_id, status: "failed" as const, error: message }], current_action: null, review_decision: "" as const, errors: [message], decisions: [entry("action_failed", message)] };
     }
   };
