@@ -13,7 +13,7 @@ export function routeAfterSpecialist(state: TrellisGraphState): "supervisor" | "
 }
 export function routeAfterRiskGate(state: TrellisGraphState): "human_review" | "execute_action" | "supervisor" {
   if (!state.current_action) return "supervisor";
-  return evaluateActionRisk(state.current_action).requires_review ? "human_review" : "execute_action";
+  return state.action_requires_review ? "human_review" : "execute_action";
 }
 export function routeAfterHumanReview(state: TrellisGraphState): "execute_action" | "supervisor" | "END" {
   if (state.status !== "running") return "END";
