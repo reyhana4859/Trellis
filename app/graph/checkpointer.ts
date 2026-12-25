@@ -1,6 +1,7 @@
 import { MemorySaver } from "@langchain/langgraph";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import pg from "pg";
+if (process.env.NODE_ENV === "production" && !process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for durable Phase 6 checkpoints.");
 const usePostgres = Boolean(process.env.DATABASE_URL) && process.env.NODE_ENV !== "test";
 const pool = usePostgres ? new pg.Pool({ connectionString: process.env.DATABASE_URL }) : null;
 export const trellisCheckpointer = pool ? new PostgresSaver(pool) : new MemorySaver();
