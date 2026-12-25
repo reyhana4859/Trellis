@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Command } from "@langchain/langgraph";
-import { buildTrellisGraph } from "../../app/graph/workflow.ts";
+import { buildTrellisGraph, type Phase5Dependencies } from "../../app/graph/workflow.ts";
 import { evaluateActionRisk } from "../../app/graph/risk-policy.ts";
 import type { LongTermMemory, ProposedFact, RetrievedMemory } from "../../app/graph/long-term-memory.ts";
 
@@ -16,7 +16,7 @@ class FakeMemory implements LongTermMemory {
 const plan = async () => ({ plan_summary:"one step", steps:[
   {step_id:"s1",title:"Do action",subtask:"Propose action",assigned_agent:"coder" as const,rationale:"test",depends_on:[]},
 ]});
-const deps = (proposal: {action:string;args:Record<string,unknown>;confidence?:number|null}, extra: Record<string,unknown> = {}) => ({
+const deps = (proposal: {action:string;args:Record<string,unknown>;confidence?:number|null}, extra: Partial<Phase5Dependencies> = {}): Phase5Dependencies => ({
   memory:new FakeMemory(), extractFacts:async()=>[], plan,
   runSpecialist:async()=>({status:"completed" as const,output:"proposal generated",action_proposals:[proposal]}),
   synthesize:async()=> "completed",
@@ -33,6 +33,7 @@ test("risk policy escalates high-risk, low-confidence, missing confidence and un
   assert.equal(evaluateActionRisk({action:"calculator",confidence:0.69}).requires_review,true);
   assert.equal(evaluateActionRisk({action:"calculator"}).requires_review,true);
   assert.equal(evaluateActionRisk({action:"",confidence:0.99}).requires_review,true);
+  assert.equal(evaluateActionRisk({action:"unknown_tool",confidence:0.99}).requires_review,true);
   assert.equal(evaluateActionRisk({action:"calculator",confidence:0.9}).requires_review,false);
 });
 
