@@ -91,9 +91,9 @@ export function createActionNodes(deps: ActionNodeDependencies = {}) {
   };
   return { riskGate, humanReview, executeAction };
 }
-export function stableProposalId(runId: string, stepId: string, index: number, action: string, args: Record<string, unknown>) {
-  return createHash("sha256").update(JSON.stringify([runId,stepId,index,action,args])).digest("hex");
+export function stableProposalId(runId: string, stepId: string, index: number, action: string, args: Record<string, unknown>, replanCount = 0) {
+  return createHash("sha256").update(JSON.stringify([runId,stepId,index,action,args,replanCount])).digest("hex");
 }
-export function normalizeActionProposals(input: Array<Omit<ActionProposal,"proposal_id"|"step_id"|"agent">>, runId: string, stepId: string, agent: string): ActionProposal[] {
-  return input.map((item,index) => ({ ...item, proposal_id: stableProposalId(runId,stepId,index,item.action,item.args), step_id: stepId, agent }));
+export function normalizeActionProposals(input: Array<Omit<ActionProposal,"proposal_id"|"step_id"|"agent">>, runId: string, stepId: string, agent: string, replanCount = 0): ActionProposal[] {
+  return input.map((item,index) => ({ ...item, proposal_id: stableProposalId(runId,stepId,index,item.action,item.args,replanCount), step_id: stepId, agent }));
 }
