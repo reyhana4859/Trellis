@@ -9,10 +9,13 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test tests/graph/*.test.ts",
+    "debug:phase3": "tsx scripts/debug-phase3.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@langchain/langgraph": "^1.0.7",
     "@tailwindcss/vite": "^4.3.3",
     "@types/js-yaml": "^4.0.9",
     "@vitejs/plugin-react": "^6.1.1",
