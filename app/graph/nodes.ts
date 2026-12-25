@@ -3,6 +3,7 @@ import { ResearcherAgent } from "../agents/researcher.ts";
 import { ReviewerAgent } from "../agents/reviewer.ts";
 import { getAgentConfig } from "../config.ts";
 import { getLLMProvider } from "../llm/provider.ts";
+import { buildShortTermContext } from "./memory.ts";
 import type { GraphPlanStep, SpecialistName, StepResult, TrellisGraphState } from "./state.ts";
 
 const MAX_ITERATIONS = 12;
@@ -15,35 +16,44 @@ const schema = {
       step_id: { type: "string" }, title: { type: "string" }, subtask: { type: "string" },
       assigned_agent: { type: "string" }, rationale: { type: "string" }, depends_on: { type: "array", items: { type: "string" } },
     }, required: ["step_id", "title", "subtask", "assigned_agent", "rationale", "depends_on"] } },
-  }, required: ["plan_summary", "steps"],
+  },
+  required: ["plan_summary", "steps"],
 };
 
 export interface GraphDependencies {
   plan?: (task: string) => Promise<{ plan_summary: string; steps: Omit<GraphPlanStep, "status">[] }>;
-  runSpecialist?: (agent: SpecialistName, task: string, context?: string) => Promise<{ status: "completed" | "failed"; output: string; error?: string; duration_ms?: number }>;
+  runSpecialist?: (agent: SpecialistName, task: string, context?: string) => Promise<{
+    status: "completed" | "failed"; output: string; summary?: string; data?: unknown; error?: string; duration_ms?: number;
+  }>;
   synthesize?: (task: string, results: StepResult[]) => Promise<string>;
 }
 const defaultPlan: NonNullable<GraphDependencies["plan"]> = async (task) => {
   const cfg = getAgentConfig("supervisor");
   const provider = getLLMProvider(cfg.provider);
-  const planned = await provider.generateStructuredJson<{ plan_summary: string; steps: Omit<GraphPlanStep, "status">[] }>({
+  return provider.generateStructuredJson<{ plan_summary: string; steps: Omit<GraphPlanStep, "status">[] }>({
     provider: cfg.provider, model: cfg.model, systemInstruction: cfg.system_prompt,
-    prompt: `Decompose this task into 2-4 sequential specialist steps. Use only researcher, coder, reviewer.\nTask: ${task}`,
+    prompt: `Decompose this task into 2-4 sequential specialist steps. Use only researcher, coder, reviewer. Each step must declare prerequisite step IDs in depends_on.\nTask: ${task}`,
     schema,
   });
-  return planned;
 };
 const defaultRun: NonNullable<GraphDependencies["runSpecialist"]> = async (agent, task, context) => {
   const instance = agent === "researcher" ? new ResearcherAgent() : agent === "coder" ? new CoderAgent() : new ReviewerAgent();
   const result = await instance.run({ task, context });
-  return { status: result.status, output: result.final_answer, error: result.error, duration_ms: result.duration_ms };
+  return {
+    status: result.status,
+    output: result.final_answer,
+    summary: result.final_answer,
+    data: { final_answer: result.final_answer },
+    error: result.error,
+    duration_ms: result.duration_ms,
+  };
 };
 const defaultSynthesize: NonNullable<GraphDependencies["synthesize"]> = async (task, results) => {
   const cfg = getAgentConfig("supervisor");
   return getLLMProvider(cfg.provider).generateText({
     model: cfg.model,
     systemInstruction: "Synthesize specialist outputs into a concise, accurate final answer.",
-    prompt: `User task:\n${task}\n\nSpecialist results:\n${results.map(r => `[${r.step_id} / ${r.agent}] ${r.output}`).join("\n\n")}`,
+    prompt: `User task:\n${task}\n\nSpecialist results:\n${results.map(r => `[${r.step_id} / ${r.agent}] ${r.summary}\n${r.output}`).join("\n\n")}`,
   });
 };
 const decision = (actor: string, value: string, reason?: string) => ({ at: new Date().toISOString(), actor, decision: value, reason });
@@ -70,7 +80,7 @@ export function createGraphNodes(deps: GraphDependencies = {}) {
     }
     if (state.plan.every(step => step.status === "completed")) {
       try {
-        const final_answer = await synthesize(state.user_task, Object.values(state.results));
+        const final_answer = await synthesize(state.user_task, state.results);
         return { final_answer, status: "completed" as const, current_agent: "supervisor", iteration_count, messages: [{ role: "assistant" as const, content: final_answer }], decisions: [decision("supervisor", "task_completed")] };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -87,12 +97,61 @@ export function createGraphNodes(deps: GraphDependencies = {}) {
     if (iteration_count > MAX_ITERATIONS) return { iteration_count, status: "failed" as const, errors: ["Maximum graph iterations exceeded."] };
     const step = state.plan[state.current_step];
     if (!step || step.assigned_agent !== agent) return { iteration_count, status: "failed" as const, errors: [`Invalid route: ${agent} cannot execute current step.`], decisions: [decision(agent, "route_rejected")] };
+
+    // Resolve every declared prerequisite explicitly. Never silently omit missing/failed context.
+    const requiredResults: StepResult[] = [];
+    for (const dependencyId of step.depends_on) {
+      const dependency = [...state.results].reverse().find(result => result.step_id === dependencyId);
+      if (!dependency || dependency.status !== "completed") {
+        const reason = !dependency
+          ? `Required dependency '${dependencyId}' has no recorded output.`
+          : `Required dependency '${dependencyId}' failed and cannot be used.`;
+        const entry: StepResult = {
+          agent, step_id: step.step_id, summary: reason, data: null,
+          status: "failed", output: reason, error: reason, duration_ms: 0,
+        };
+        const failedPlan = state.plan.map((item, index) => index === state.current_step ? { ...item, status: "failed" as const } : item);
+        return {
+          plan: failedPlan, results: [entry], current_agent: "supervisor", iteration_count,
+          status: "failed" as const, errors: [reason],
+          decisions: [decision(agent, "dependency_failed", reason)],
+        };
+      }
+      requiredResults.push(dependency);
+    }
+
+    const context = buildShortTermContext({
+      userTask: state.user_task,
+      step,
+      messages: state.messages,
+      dependencies: requiredResults,
+    });
     const started = Date.now();
-    const context = step.depends_on.map(id => state.results[id]).filter(Boolean).map(result => `[${result.step_id}] ${result.output}`).join("\n\n");
-    const result = await run(agent, `Original task: ${state.user_task}\nAssigned task: ${step.subtask}`, context || undefined);
-    const entry: StepResult = { step_id: step.step_id, agent, status: result.status, output: result.output, error: result.error, duration_ms: result.duration_ms ?? Date.now() - started };
-    const plan = state.plan.map((item, index) => index === state.current_step ? { ...item, status: result.status } : item);
-    return { plan, results: { [step.step_id]: entry }, current_agent: "supervisor", iteration_count, ...(result.status === "failed" ? { status: "failed" as const, errors: [result.error ?? `Step ${step.step_id} failed.`] } : {}), decisions: [decision(agent, result.status === "completed" ? "step_completed" : "step_failed", step.step_id)] };
+    try {
+      const result = await run(agent, `Execute the assigned step using the supplied run context. Do not invent missing prerequisite facts.\n\n${context}`, context);
+      const output = result.output ?? "";
+      const entry: StepResult = {
+        agent,
+        step_id: step.step_id,
+        summary: result.summary ?? output,
+        data: result.data ?? { output },
+        status: result.status,
+        output,
+        error: result.error,
+        duration_ms: result.duration_ms ?? Date.now() - started,
+      };
+      const nextPlan = state.plan.map((item, index) => index === state.current_step ? { ...item, status: result.status } : item);
+      return {
+        plan: nextPlan, results: [entry], current_agent: "supervisor", iteration_count,
+        ...(result.status === "failed" ? { status: "failed" as const, errors: [result.error ?? `Step ${step.step_id} failed.`] } : {}),
+        decisions: [decision(agent, result.status === "completed" ? "step_completed" : "step_failed", step.step_id)],
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const entry: StepResult = { agent, step_id: step.step_id, summary: message, data: null, status: "failed", output: message, error: message, duration_ms: Date.now() - started };
+      const nextPlan = state.plan.map((item, index) => index === state.current_step ? { ...item, status: "failed" as const } : item);
+      return { plan: nextPlan, results: [entry], current_agent: "supervisor", iteration_count, status: "failed" as const, errors: [message], decisions: [decision(agent, "step_failed", message)] };
+    }
   };
   return { supervisor, researcher: specialistNode("researcher"), coder: specialistNode("coder"), reviewer: specialistNode("reviewer") };
 }
