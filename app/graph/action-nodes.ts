@@ -6,7 +6,7 @@ import { evaluateActionRisk, type ActionProposal } from "./risk-policy.ts";
 import type { TrellisGraphState } from "./state.ts";
 
 export interface ActionNodeDependencies {
-  executeAction?: (action: string, args: Record<string, unknown>) => Promise<unknown>;
+  executeAction?: (action: string, args: Record<string, unknown>, proposalId: string) => Promise<unknown>;
   confidenceThreshold?: number;
   maxReplans?: number;
   createEscalation?: typeof createEscalation;
@@ -80,7 +80,7 @@ export function createActionNodes(deps: ActionNodeDependencies = {}) {
     const claim = await claimExecution(proposal.proposal_id);
     if (!claim.claimed) return { action_results: [{ proposal_id: proposal.proposal_id, status: "executed" as const, result: claim.result }], current_action: null, review_decision: "" as const };
     try {
-      const result = await execute(proposal.action, proposal.args);
+      const result = await execute(proposal.action, proposal.args, proposal.proposal_id);
       await finishExecution(proposal.proposal_id, result);
       return { action_results: [{ proposal_id: proposal.proposal_id, status: "executed" as const, result }], current_action: null, review_decision: "" as const, decisions: [entry("action_executed", proposal.action)] };
     } catch (error) {
