@@ -1,36 +1,23 @@
-# Trellis — Agent Orchestration System
-# Phase 0-2 runnable container stack (Phases 4-7 Postgres, Chroma, Redis services scaffolded below)
-
 services:
-  trellis:
-    build: .
-    container_name: trellis-orchestrator
-    ports:
-      - "3000:3000"
-    env_file:
-      - .env
+  postgres:
+    image: postgres:16-alpine
     environment:
-      - PORT=3000
-      - LOG_LEVEL=info
-      - DEFAULT_LLM_PROVIDER=gemini
+      POSTGRES_DB: trellis
+      POSTGRES_USER: trellis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trellis_dev}
+    ports: ["5432:5432"]
+    volumes: [trellis-postgres:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-    restart: unless-stopped
-
-  # Upcoming Phase 4-5 persistence & queue services (uncomment in Phase 4/5):
-  # redis:
-  #   image: redis:7-alpine
-  #   ports: ["6379:6379"]
-  # postgres:
-  #   image: postgres:16-alpine
-  #   environment:
-  #     POSTGRES_DB: trellis
-  #     POSTGRES_USER: trellis
-  #     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
-  #   ports: ["5432:5432"]
-  # chroma:
-  #   image: chromadb/chroma:latest
-  #   ports: ["8000:8000"]
+      test: ["CMD-SHELL", "pg_isready -U trellis -d trellis"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  chroma:
+    image: chromadb/chroma:latest
+    ports: ["8000:8000"]
+    volumes: [trellis-chroma:/chroma/chroma]
+    environment:
+      IS_PERSISTENT: "TRUE"
+volumes:
+  trellis-postgres:
+  trellis-chroma:

@@ -3,7 +3,7 @@ import { ResearcherAgent } from "../agents/researcher.ts";
 import { ReviewerAgent } from "../agents/reviewer.ts";
 import { getAgentConfig } from "../config.ts";
 import { getLLMProvider } from "../llm/provider.ts";
-import { buildShortTermContext } from "./memory.ts";
+import { buildShortTermContext, formatRetrievedMemories } from "./memory.ts";
 import type { GraphPlanStep, SpecialistName, StepResult, TrellisGraphState } from "./state.ts";
 
 const MAX_ITERATIONS = 12;
@@ -67,7 +67,8 @@ export function createGraphNodes(deps: GraphDependencies = {}) {
     if (iteration_count > MAX_ITERATIONS) return { iteration_count, status: "failed" as const, errors: ["Maximum graph iterations exceeded."], decisions: [decision("supervisor", "stop", "iteration limit")] };
     if (state.plan.length === 0) {
       try {
-        const planned = await plan(state.user_task);
+        const memoryContext = formatRetrievedMemories(state.retrieved_memories);
+        const planned = await plan(`${state.user_task}\n\n${memoryContext}`);
         const steps = planned.steps.map((step, index) => ({ ...step, step_id: step.step_id || `step_${index + 1}`, status: "pending" as const }));
         if (!steps.length) throw new Error("Supervisor returned an empty plan.");
         const unknown = steps.find(step => !allowedAgents.has(step.assigned_agent as SpecialistName));
@@ -125,6 +126,7 @@ export function createGraphNodes(deps: GraphDependencies = {}) {
       step,
       messages: state.messages,
       dependencies: requiredResults,
+      retrievedMemories: state.retrieved_memories,
     });
     const started = Date.now();
     try {
