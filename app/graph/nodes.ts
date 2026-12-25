@@ -5,6 +5,7 @@ import { getAgentConfig } from "../config.ts";
 import { getLLMProvider } from "../llm/provider.ts";
 import { buildShortTermContext, formatRetrievedMemories } from "./memory.ts";
 import type { GraphPlanStep, SpecialistName, StepResult, TrellisGraphState } from "./state.ts";
+import { normalizeActionProposals } from "./action-nodes.ts";
 
 const MAX_ITERATIONS = 12;
 const allowedAgents = new Set<SpecialistName>(["researcher", "coder", "reviewer"]);
@@ -24,6 +25,7 @@ export interface GraphDependencies {
   plan?: (task: string) => Promise<{ plan_summary: string; steps: Omit<GraphPlanStep, "status">[] }>;
   runSpecialist?: (agent: SpecialistName, task: string, context?: string) => Promise<{
     status: "completed" | "failed"; output: string; summary?: string; data?: unknown; error?: string; duration_ms?: number;
+    action_proposals?: Array<{ action: string; args: Record<string, unknown>; confidence?: number | null }>;
   }>;
   synthesize?: (task: string, results: StepResult[]) => Promise<string>;
 }
@@ -38,7 +40,7 @@ const defaultPlan: NonNullable<GraphDependencies["plan"]> = async (task) => {
 };
 const defaultRun: NonNullable<GraphDependencies["runSpecialist"]> = async (agent, task, context) => {
   const instance = agent === "researcher" ? new ResearcherAgent() : agent === "coder" ? new CoderAgent() : new ReviewerAgent();
-  const result = await instance.run({ task, context });
+  const result = await instance.run({ task, context, deferToolExecution: true });
   return {
     status: result.status,
     output: result.final_answer,
@@ -46,6 +48,7 @@ const defaultRun: NonNullable<GraphDependencies["runSpecialist"]> = async (agent
     data: { final_answer: result.final_answer },
     error: result.error,
     duration_ms: result.duration_ms,
+    action_proposals: result.action_proposals,
   };
 };
 const defaultSynthesize: NonNullable<GraphDependencies["synthesize"]> = async (task, results) => {
@@ -143,8 +146,9 @@ export function createGraphNodes(deps: GraphDependencies = {}) {
         duration_ms: result.duration_ms ?? Date.now() - started,
       };
       const nextPlan = state.plan.map((item, index) => index === state.current_step ? { ...item, status: result.status } : item);
+      const proposals = normalizeActionProposals(result.action_proposals ?? [], state.run_id, step.step_id, agent);
       return {
-        plan: nextPlan, results: [entry], current_agent: "supervisor", iteration_count,
+        plan: nextPlan, results: [entry], proposed_actions: proposals, current_agent: "supervisor", iteration_count,
         ...(result.status === "failed" ? { status: "failed" as const, errors: [result.error ?? `Step ${step.step_id} failed.`] } : {}),
         decisions: [decision(agent, result.status === "completed" ? "step_completed" : "step_failed", step.step_id)],
       };
