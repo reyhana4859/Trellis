@@ -212,4 +212,4 @@ $env:HITL_POSTGRES_TEST = "1"
 npm.cmd test
 ```
 
-Do not point the integration test at production data. The action execution ledger prevents a second attempt after a proposal has been claimed; external systems should additionally honor the proposal ID as an idempotency key for robust recovery around network failures.
+Do not point the integration test at production data. The action execution ledger prevents a second attempt after a proposal has been claimed; custom action adapters receive the proposal ID as their idempotency key and should pass it through to external systems for robust recovery around network failures.
