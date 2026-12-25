@@ -25,6 +25,7 @@ export const TrellisState = Annotation.Root({
  proposed_actions: Annotation<ActionProposal[]>({ reducer:(a,u)=>a.concat(u), default:()=>[] }),
  current_action: Annotation<ActionProposal|null>({ reducer:(_a,u)=>u, default:()=>null }),
  action_results: Annotation<ActionResult[]>({ reducer:(a,u)=>a.concat(u), default:()=>[] }),
+ action_requires_review: Annotation<boolean>({ reducer:(_a,u)=>u, default:()=>false }),
  review_reason: Annotation<string>({ reducer:(_a,u)=>u, default:()=>"" }),
  review_decision: Annotation<"approved"|"rejected"|"guided"| "">({ reducer:(_a,u)=>u, default:()=>"" }),
  human_feedback: Annotation<string>({ reducer:(_a,u)=>u, default:()=>"" }),
