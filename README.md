@@ -144,3 +144,72 @@ npm test
 - Phase 4: Short-term Memory
 - Phase 5: Long-term Memory
 - Phase 6: Human-in-the-Loop (planned)
+
+
+## Phase 6 — Human-in-the-Loop Escalation
+
+Phase 6 adds a mandatory action proposal and risk-review path to the LangGraph workflow.
+
+### Action policy
+
+- Default confidence threshold: `0.7` (`ACTION_CONFIDENCE_THRESHOLD`).
+- High-risk actions are escalated by default: delete, external send, payment, database write, and code execution.
+- Missing confidence, invalid confidence, missing action type, and action types outside the safe allowlist are escalated.
+- Safe action allowlist is configurable with `ACTION_SAFE_ACTIONS`.
+- Human-guided replans are capped by `HITL_MAX_REPLANS` (default `3`).
+
+### Graph flow
+
+```text
+Specialist proposal → risk_gate
+                       ├─ safe → execute_action → risk_gate / Supervisor
+                       └─ risky → human_review (interrupt)
+                                   ├─ approve → execute exact proposal
+                                   ├─ reject → record rejection, abort action
+                                   └─ guidance → Supervisor replans → risk_gate
+```
+
+LangGraph specialists run in proposal-only mode. The Phase 6 graph executor is the only execution path for their proposed tools. Execution uses a PostgreSQL claim ledger keyed by proposal ID to prevent duplicate attempts.
+
+### Durable pause and resume
+
+- Production requires `DATABASE_URL` and uses `@langchain/langgraph-checkpoint-postgres`.
+- The API keeps the same `thread_id` when resuming a paused graph.
+- The PostgreSQL escalation table stores the proposed action, arguments, risk reason, confidence, status, human feedback, and timestamps.
+- Resolution uses a conditional PostgreSQL update from `pending`; a second resolution attempt returns a conflict.
+- `migrations/002_human_escalation.sql` defines the escalation and execution-ledger tables. The API also creates these tables idempotently on first use.
+
+### API
+
+- `POST /api/hitl/tasks` — start a guarded LangGraph task; optionally supply a stable `thread_id`.
+- `GET /api/hitl/escalations/pending` — list pending reviews.
+- `GET /api/hitl/escalations/:id` — inspect an escalation.
+- `POST /api/hitl/escalations/:id/resolve` — resolve with `approve`, `reject`, or `guidance` and resume the same thread.
+
+The Human Review page lets an operator start a guarded task, inspect the proposed action and arguments, and approve, reject, or guide it.
+
+### Configuration and verification
+
+```env
+ACTION_CONFIDENCE_THRESHOLD=0.7
+HIGH_RISK_ACTIONS=delete,external_send,payment,db_write,code_execution
+ACTION_SAFE_ACTIONS=calculator,web_search,file_reader,code_analyzer
+HITL_MAX_REPLANS=3
+```
+
+Install the new checkpointer dependency and refresh the lockfile:
+
+```powershell
+npm.cmd install
+npm.cmd run lint
+npm.cmd test
+```
+
+PostgreSQL restart/recovery integration test (requires a dedicated test database):
+
+```powershell
+$env:HITL_POSTGRES_TEST = "1"
+npm.cmd test
+```
+
+Do not point the integration test at production data. The action execution ledger prevents a second attempt after a proposal has been claimed; external systems should additionally honor the proposal ID as an idempotency key for robust recovery around network failures.
