@@ -20,7 +20,7 @@ function buildHealthPayload() {
   return {
     status: "ok",
     service: "trellis-orchestrator",
-    phases_completed: [0, 1, 2],
+    phases_completed: [0, 1, 2, 3, 4, 5, 6],
     uptime_seconds: Math.floor((Date.now() - START_TIME) / 1000),
     config_loaded: true,
     config_loaded_at: cfg.loadedAt,
