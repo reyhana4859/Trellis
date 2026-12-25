@@ -11,6 +11,9 @@ export const HumanReviewView: React.FC = () => {
   const [feedback,setFeedback] = useState<Record<string,string>>({});
   const [busy,setBusy] = useState<string | null>(null);
   const [error,setError] = useState("");
+  const [task,setTask] = useState("");
+  const [starting,setStarting] = useState(false);
+  const [lastRun,setLastRun] = useState<{thread_id:string;status:string}|null>(null);
   const load = useCallback(async () => {
     try {
       const response = await fetch("/api/hitl/escalations/pending");
@@ -20,6 +23,19 @@ export const HumanReviewView: React.FC = () => {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   },[]);
   useEffect(() => { void load(); const timer = window.setInterval(() => void load(),5000); return () => window.clearInterval(timer); },[load]);
+  const startTask = async () => {
+    if (!task.trim() || starting) return;
+    setStarting(true); setError("");
+    try {
+      const response = await fetch("/api/hitl/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({task:task.trim()})});
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Could not start the LangGraph task.");
+      setLastRun({thread_id:body.thread_id,status:body.status});
+      setTask("");
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setStarting(false); }
+  };
   const resolve = async (item: Escalation, decision: "approve"|"reject"|"guidance") => {
     const note = feedback[item.id]?.trim() ?? "";
     if (decision !== "approve" && !note) { setError("Add a reason for rejection or guidance first."); return; }
@@ -43,6 +59,12 @@ export const HumanReviewView: React.FC = () => {
         <p className="text-sm text-slate-500 mt-1">Review agent-proposed actions before they execute.</p></div>
       <button onClick={() => void load()} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 hover:bg-slate-50"><RefreshCw className="h-4 w-4"/> Refresh</button>
     </div>
+    <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+      <div><h2 className="text-sm font-semibold text-slate-900">Run a Phase 6 task</h2><p className="mt-1 text-xs text-slate-500">LangGraph specialists can propose actions; the risk gate routes uncertain or high-risk actions here.</p></div>
+      <textarea value={task} onChange={e=>setTask(e.target.value)} rows={2} placeholder="Describe the task for the Supervisor..." className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100"/>
+      <div className="flex items-center gap-3"><button disabled={!task.trim()||starting} onClick={()=>void startTask()} className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-50">{starting?"Starting...":"Start guarded task"}</button>
+      {lastRun && <span className="text-xs text-slate-500">Last run: {lastRun.status} · thread {lastRun.thread_id}</span>}</div>
+    </section>
     {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
     {items.length === 0 ? <div className="rounded-xl border border-dashed border-slate-300 bg-white p-12 text-center">
       <ShieldAlert className="mx-auto h-8 w-8 text-slate-400"/><h2 className="mt-3 text-sm font-semibold text-slate-800">No pending approvals</h2>
