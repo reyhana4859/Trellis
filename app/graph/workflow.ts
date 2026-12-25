@@ -12,6 +12,7 @@ import type { FactExtractor } from "./memory-nodes.ts";
 export interface Phase5Dependencies extends GraphDependencies, ActionNodeDependencies {
   memory?: LongTermMemory;
   extractFacts?: FactExtractor;
+  checkpointer?: typeof trellisCheckpointer;
 }
 export function buildTrellisGraph(dependencies: Phase5Dependencies = {}) {
   const nodes = createGraphNodes(dependencies);
@@ -37,10 +38,10 @@ export function buildTrellisGraph(dependencies: Phase5Dependencies = {}) {
     .addConditionalEdges("human_review", routeAfterHumanReview, { execute_action: "execute_action", supervisor: "supervisor", END: "memory_write" })
     .addConditionalEdges("execute_action", routeAfterActionExecution, { risk_gate: "risk_gate", supervisor: "supervisor" })
     .addEdge("memory_write", END)
-    .compile({ checkpointer: trellisCheckpointer });
+    .compile({ checkpointer: dependencies.checkpointer ?? trellisCheckpointer });
 }
 export async function runTrellisGraph(task: string, threadId: string, dependencies: Phase5Dependencies = {}) {
-  await initializeCheckpointer();
+  if (!dependencies.checkpointer) await initializeCheckpointer();
   const graph = buildTrellisGraph(dependencies);
   const config = graphConfig(threadId);
   const result = await graph.invoke({ user_task: task, run_id: randomUUID(), messages: [{ role: "user", content: task }] }, config);
