@@ -1,5 +1,4 @@
 import type { TrellisGraphState } from "./state.ts";
-import { evaluateActionRisk } from "./risk-policy.ts";
 export function routeAfterSupervisor(state: TrellisGraphState): "researcher" | "coder" | "reviewer" | "END" {
   if (state.status !== "running") return "END";
   if (state.plan.length > 0 && state.plan.every(step => step.status === "completed")) return "END";
