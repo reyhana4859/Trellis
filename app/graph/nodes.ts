@@ -146,7 +146,7 @@ export function createGraphNodes(deps: GraphDependencies = {}) {
         duration_ms: result.duration_ms ?? Date.now() - started,
       };
       const nextPlan = state.plan.map((item, index) => index === state.current_step ? { ...item, status: result.status } : item);
-      const proposals = normalizeActionProposals(result.action_proposals ?? [], state.run_id, step.step_id, agent);
+      const proposals = normalizeActionProposals(result.action_proposals ?? [], state.run_id, step.step_id, agent, state.replan_count);
       return {
         plan: nextPlan, results: [entry], proposed_actions: proposals, current_agent: "supervisor", iteration_count,
         ...(result.status === "failed" ? { status: "failed" as const, errors: [result.error ?? `Step ${step.step_id} failed.`] } : {}),
