@@ -48,7 +48,7 @@ export async function runTrellisGraph(task: string, threadId: string, dependenci
   return { result, checkpoint: await graph.getState(config), history: graph.getStateHistory(config) };
 }
 export async function resumeTrellisGraph(threadId: string, response: { decision: "approve" | "reject" | "guidance"; feedback?: string }, dependencies: Phase5Dependencies = {}) {
-  await initializeCheckpointer();
+  if (!dependencies.checkpointer) await initializeCheckpointer();
   const graph = buildTrellisGraph(dependencies);
   const config = graphConfig(threadId);
   const result = await graph.invoke(new Command({ resume: response }), config);
