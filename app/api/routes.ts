@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "node:crypto";
 import fs from "fs";
 import path from "path";
 import { BaseAgent } from "../agents/base.ts";
@@ -6,6 +7,8 @@ import { loadConfig } from "../config.ts";
 import { SupervisorOrchestrator } from "../graph/supervisor.ts";
 import { logger } from "../logger.ts";
 import { taskStore } from "../store.ts";
+import { getEscalation, listPendingEscalations, resolveEscalation } from "../graph/escalations.ts";
+import { resumeTrellisGraph, runTrellisGraph } from "../graph/workflow.ts";
 import { executeTool, listRegisteredTools } from "../tools/index.ts";
 import type { LogLevel } from "../types.ts";
 
@@ -427,6 +430,61 @@ export function createApiRouter(): express.Router {
   router.get("/api/tasks", listTasksHandler);
   router.get("/tasks/:id", getTaskByIdHandler);
   router.get("/api/tasks/:id", getTaskByIdHandler);
+
+
+  // Phase 6: LangGraph Human-in-the-Loop actions and durable escalation review.
+  router.post("/api/hitl/tasks", async (req, res) => {
+    const task = typeof req.body?.task === "string" ? req.body.task.trim() : "";
+    if (!task) { res.status(400).json({ error: "A non-empty task is required." }); return; }
+    if (task.length > MAX_TASK_LENGTH) { res.status(400).json({ error: `Task exceeds ${MAX_TASK_LENGTH} characters.` }); return; }
+    const threadId = typeof req.body?.thread_id === "string" && req.body.thread_id.trim()
+      ? req.body.thread_id.trim() : crypto.randomUUID();
+    try {
+      const run = await runTrellisGraph(task, threadId);
+      const paused = Boolean((run.result as { __interrupt__?: unknown[] }).__interrupt__?.length);
+      res.status(200).json({ thread_id: threadId, status: paused ? "pending_review" : run.result.status, result: run.result, checkpoint: run.checkpoint });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error("hitl", "LangGraph task failed", { threadId, error: message });
+      res.status(500).json({ error: message, thread_id: threadId });
+    }
+  });
+
+  router.get("/api/hitl/escalations/pending", async (_req, res) => {
+    try { res.json({ escalations: await listPendingEscalations() }); }
+    catch (error) { res.status(500).json({ error: error instanceof Error ? error.message : String(error) }); }
+  });
+
+  router.get("/api/hitl/escalations/:id", async (req, res) => {
+    try {
+      const escalation = await getEscalation(req.params.id);
+      if (!escalation) { res.status(404).json({ error: "Escalation not found." }); return; }
+      res.json({ escalation });
+    } catch (error) { res.status(500).json({ error: error instanceof Error ? error.message : String(error) }); }
+  });
+
+  router.post("/api/hitl/escalations/:id/resolve", async (req, res) => {
+    const decision = req.body?.decision;
+    const feedback = typeof req.body?.feedback === "string" ? req.body.feedback.trim() : "";
+    if (!["approve", "reject", "guidance"].includes(decision)) {
+      res.status(400).json({ error: "decision must be approve, reject, or guidance." }); return;
+    }
+    if (decision !== "approve" && !feedback) {
+      res.status(400).json({ error: "Feedback is required for rejection or guidance." }); return;
+    }
+    const status = decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "guided";
+    try {
+      const escalation = await resolveEscalation(req.params.id, status, feedback);
+      if (!escalation) { res.status(409).json({ error: "Escalation is no longer pending or was already resolved." }); return; }
+      const resumed = await resumeTrellisGraph(escalation.thread_id, { decision, feedback });
+      const paused = Boolean((resumed.result as { __interrupt__?: unknown[] }).__interrupt__?.length);
+      res.json({ escalation, thread_id: escalation.thread_id, status: paused ? "pending_review" : resumed.result.status, result: resumed.result });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error("hitl", "Escalation resolution failed", { escalationId: req.params.id, error: message });
+      res.status(500).json({ error: message });
+    }
+  });
 
   return router;
 }
