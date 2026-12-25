@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { createApiRouter } from "./app/api/routes.ts";
+import { initializeCheckpointer } from "./app/graph/checkpointer.ts";
 import { loadConfig } from "./app/config.ts";
 import { logger } from "./app/logger.ts";
 
@@ -16,6 +17,7 @@ async function startServer() {
 
   // Load Phase 0 YAML + environment configuration at startup
   const cfg = loadConfig();
+  await initializeCheckpointer();
 
   // Mount Phase 0-2 REST & SSE API routes (/health, /tasks, /api/*)
   app.use(createApiRouter());
