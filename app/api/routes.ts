@@ -10,8 +10,10 @@ import { taskStore } from "../store.ts";
 import { getEscalation, listPendingEscalations, resolveEscalation } from "../graph/escalations.ts";
 import { resumeTrellisGraph, runTrellisGraph } from "../graph/workflow.ts";
 import { auditLog, type AuditEventType } from "../audit.ts";
+import { GOLDEN_EVAL_CASES, listEvalRuns, runEvaluationSuite } from "../evals.ts";
 import { getLongTermMemory } from "../graph/long-term-memory.ts";
 import { taskQueue, type QueueJobMode } from "../queue.ts";
+import { getUsageSummary } from "../telemetry.ts";
 import { executeTool, listRegisteredTools } from "../tools/index.ts";
 import type { LogLevel } from "../types.ts";
 
@@ -23,7 +25,7 @@ function buildHealthPayload() {
   return {
     status: "ok",
     service: "trellis-orchestrator",
-    phases_completed: [0, 1, 2, 3, 4, 5, 6, 7],
+    phases_completed: [0, 1, 2, 3, 4, 5, 6, 7, 8],
     uptime_seconds: Math.floor((Date.now() - START_TIME) / 1000),
     config_loaded: true,
     config_loaded_at: cfg.loadedAt,
@@ -353,7 +355,10 @@ export function createApiRouter(): express.Router {
 
     try {
       const supervisor = new SupervisorOrchestrator();
-      const record = await supervisor.runTask(userInput);
+      const record = await supervisor.runTask(userInput, {
+        enableReflection: Boolean(body.enable_reflection),
+        parallelExecution: body.parallel_execution !== false,
+      });
       res.status(record.status === "completed" ? 200 : 502).json(record);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -400,6 +405,8 @@ export function createApiRouter(): express.Router {
     try {
       const supervisor = new SupervisorOrchestrator();
       const finalRecord = await supervisor.runTask(userInput, {
+        enableReflection: Boolean(body.enable_reflection),
+        parallelExecution: body.parallel_execution !== false,
         onUpdate: (snapshot) => sendSse("snapshot", snapshot),
         onEvent: (ev) => sendSse("timeline_event", ev),
       });
@@ -618,6 +625,28 @@ export function createApiRouter(): express.Router {
 
   router.get("/memory", listMemoryHandler);
   router.get("/api/memory", listMemoryHandler);
+
+  // Phase 8: Cost & Token Telemetry
+  router.get("/api/metrics/usage", (_req, res) => {
+    res.json(getUsageSummary());
+  });
+
+  // Phase 8: Evaluation Harness
+  router.get("/api/evals/runs", (_req, res) => {
+    res.json({
+      cases: GOLDEN_EVAL_CASES,
+      runs: listEvalRuns(),
+    });
+  });
+
+  router.post("/api/evals/run", async (_req, res) => {
+    try {
+      const report = await runEvaluationSuite();
+      res.json(report);
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
 
   return router;
 }

@@ -6,15 +6,17 @@ import { SupervisorStudio } from "./components/SupervisorStudio";
 import { SystemConfigView } from "./components/SystemConfigView";
 import { HumanReviewView } from "./components/HumanReviewView";
 import { AuditQueueView } from "./components/AuditQueueView";
+import { AdvancedView } from "./components/AdvancedView";
 import type { ConfigResponse, HealthResponse, SupervisorTaskRecord } from "./types";
 
-type ActiveView = "supervisor" | "single_agent" | "audit_queue" | "system" | "history" | "human_review";
+type ActiveView = "supervisor" | "single_agent" | "audit_queue" | "advanced" | "system" | "history" | "human_review";
 
 const NAV_ITEMS: Array<{ id: ActiveView; label: string; phaseNote: string }> = [
   { id: "supervisor", label: "Supervisor Studio", phaseNote: "Phase 2" },
   { id: "single_agent", label: "Single Agent Lab", phaseNote: "Phase 1" },
   { id: "human_review", label: "Human Review", phaseNote: "Phase 6" },
   { id: "audit_queue", label: "Audit & Queue", phaseNote: "Phase 7" },
+  { id: "advanced", label: "Advanced", phaseNote: "Phase 8" },
   { id: "history", label: "Run History", phaseNote: "Session" },
   { id: "system", label: "System & Config", phaseNote: "Phase 0" },
 ];
@@ -28,6 +30,7 @@ const ROADMAP_PHASES = [
   { num: 5, name: "Long-term Memory", done: true },
   { num: 6, name: "Human Escalation", done: true },
   { num: 7, name: "Audit Log + UI + Queue", done: true },
+  { num: 8, name: "Advanced Features", done: true },
 ];
 
 export function App() {
@@ -276,6 +279,10 @@ export function App() {
 
           {activeView === "audit_queue" && (
             <AuditQueueView onOpenHumanReview={() => setActiveView("human_review")} />
+          )}
+
+          {activeView === "advanced" && (
+            <AdvancedView onOpenTaskResult={handleInspectHistoryTask} />
           )}
 
           {activeView === "history" && (

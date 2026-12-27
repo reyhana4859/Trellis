@@ -6,6 +6,8 @@ import { getAgentConfig } from "../config.ts";
 import { getLLMProvider } from "../llm/provider.ts";
 import { logger } from "../logger.ts";
 import { auditLog } from "../audit.ts";
+import { getRunUsage, withUsageContext } from "../telemetry.ts";
+import { runReflectionCritique } from "./reflection.ts";
 import { taskStore } from "../store.ts";
 import type {
   OrchestrationEvent,
@@ -95,14 +97,48 @@ function normalizeSpecialist(raw: string): SpecialistName {
 export interface SupervisorStreamCallbacks {
   onUpdate?: (snapshot: SupervisorTaskRecord) => void;
   onEvent?: (event: OrchestrationEvent) => void;
+  enableReflection?: boolean;
+  parallelExecution?: boolean;
 }
 
 /**
- * Phase 2: Supervisor + Delegation Orchestrator.
+ * Groups plan steps into topological dependency waves so independent sub-tasks
+ * can execute concurrently (Phase 8 Parallel Specialist Execution).
+ */
+export function computeExecutionWaves(steps: PlanSubtask[]): PlanSubtask[][] {
+  const remaining = new Map(steps.map((s) => [s.step_id, s]));
+  const completed = new Set<string>();
+  const waves: PlanSubtask[][] = [];
+
+  while (remaining.size > 0) {
+    const ready: PlanSubtask[] = [];
+    for (const step of remaining.values()) {
+      const depsSatisfied = step.depends_on.every((dep) => !remaining.has(dep) || completed.has(dep));
+      if (depsSatisfied) ready.push(step);
+    }
+
+    if (ready.length === 0) {
+      // Break any cycle deterministically by running the remaining steps sequentially
+      const next = remaining.values().next().value as PlanSubtask;
+      ready.push(next);
+    }
+
+    waves.push(ready);
+    for (const step of ready) {
+      remaining.delete(step.step_id);
+      completed.add(step.step_id);
+    }
+  }
+
+  return waves;
+}
+
+/**
+ * Phase 2 / Phase 8: Supervisor + Delegation Orchestrator.
  * 1. Decomposes multi-step tasks into an observable, debuggable execution plan.
- * 2. Routes each sub-task to the appropriate specialist (Researcher, Coder, Reviewer).
- * 3. Passes prior specialist outputs cleanly between dependent steps.
- * 4. Returns all specialist outputs to the Supervisor for final synthesis.
+ * 2. Executes independent sub-tasks in parallel dependency waves (Researcher, Coder, Reviewer).
+ * 3. Tracks token usage and estimated USD spend per agent and per run.
+ * 4. Optionally runs a Phase 8 self-critique reflection pass before final delivery.
  */
 export class SupervisorOrchestrator {
   public async runTask(
@@ -113,6 +149,8 @@ export class SupervisorOrchestrator {
     const taskId = `task_${crypto.randomBytes(5).toString("hex")}`;
     const supervisorCfg = getAgentConfig("supervisor");
     const provider = getLLMProvider(supervisorCfg.provider);
+    const useParallel = callbacks?.parallelExecution !== false;
+    const useReflection = Boolean(callbacks?.enableReflection);
 
     const record: SupervisorTaskRecord = {
       id: taskId,
@@ -200,13 +238,15 @@ export class SupervisorOrchestrator {
         "Create a focused 2 to 4 step plan assigning each sub-task to the right specialist. End with a reviewer step whenever verification or audit improves quality.",
       ].join("\n");
 
-      const planned = await provider.generateStructuredJson<PlannedSchemaResponse>({
-        provider: supervisorCfg.provider,
-        model: supervisorCfg.model,
-        systemInstruction: supervisorCfg.system_prompt,
-        prompt: planPrompt,
-        schema: PLAN_JSON_SCHEMA,
-      });
+      const planned = await withUsageContext({ runId: taskId, agent: "supervisor" }, () =>
+        provider.generateStructuredJson<PlannedSchemaResponse>({
+          provider: supervisorCfg.provider,
+          model: supervisorCfg.model,
+          systemInstruction: supervisorCfg.system_prompt,
+          prompt: planPrompt,
+          schema: PLAN_JSON_SCHEMA,
+        }),
+      );
 
       const rawSteps = Array.isArray(planned.steps) && planned.steps.length > 0
         ? planned.steps.slice(0, 5)
@@ -261,101 +301,125 @@ export class SupervisorOrchestrator {
         }
       );
 
-      // Step 2: Delegate sequentially to specialists with explicit context handoff
+      // Step 2: Delegate in parallel dependency waves (or strictly sequentially if disabled)
       record.status = "delegated";
       const completedOutputs = new Map<string, SpecialistExecutionRecord>();
+      const waves = useParallel
+        ? computeExecutionWaves(record.plan)
+        : record.plan.map((s) => [s]);
+      record.parallel_waves = waves.map((w) => w.map((s) => s.step_id));
 
-      for (const planStep of record.plan) {
-        planStep.status = "running";
-        record.current_agent = planStep.assigned_agent;
+      for (const wave of waves) {
+        if (wave.length > 1) {
+          emitEvent(
+            "parallel_batch",
+            "supervisor",
+            "parallel_wave_start",
+            `Running ${wave.length} independent specialists in parallel: ${wave.map((s) => `${s.step_id} (${s.assigned_agent})`).join(", ")}`,
+            { steps: wave.map((s) => s.step_id), agents: wave.map((s) => s.assigned_agent) },
+          );
+        }
 
-        emitEvent(
-          "delegation",
-          "supervisor",
-          "delegate_subtask",
-          `Delegated "${planStep.title}" to ${planStep.assigned_agent}`,
-          {
-            step_id: planStep.step_id,
-            assigned_agent: planStep.assigned_agent,
-            rationale: planStep.rationale,
-          }
-        );
+        const waveResults = await Promise.all(
+          wave.map(async (planStep) => {
+            planStep.status = "running";
+            record.current_agent = planStep.assigned_agent;
 
-        const specialist = createSpecialist(planStep.assigned_agent);
-        const stepStart = new Date().toISOString();
-
-        // Build handoff context from prerequisite steps (or all completed steps so far)
-        const relevantDeps =
-          planStep.depends_on.length > 0
-            ? planStep.depends_on
-                .map((depId) => completedOutputs.get(depId))
-                .filter((r): r is SpecialistExecutionRecord => Boolean(r))
-            : Array.from(completedOutputs.values());
-
-        const contextBlocks = relevantDeps.map(
-          (dep) =>
-            `[${dep.step_id} — ${dep.agent_display_name} (${dep.title})]:\n${dep.output}`
-        );
-
-        const specialistRun = await specialist.run({
-          task: `Original User Goal: ${userInput}\n\nYour Assigned Sub-task (${planStep.step_id} — ${planStep.title}):\n${planStep.subtask}`,
-          context: contextBlocks.length > 0 ? contextBlocks.join("\n\n") : undefined,
-          onToolCall: (trace) => {
-            record.tool_calls_count += 1;
             emitEvent(
-              "tool_call",
-              planStep.assigned_agent,
-              `tool:${trace.tool_name}`,
-              `${specialist.config.display_name} called ${trace.tool_name} (${trace.duration_ms}ms)`,
+              "delegation",
+              "supervisor",
+              "delegate_subtask",
+              `Delegated "${planStep.title}" to ${planStep.assigned_agent}`,
               {
                 step_id: planStep.step_id,
-                tool_name: trace.tool_name,
-                arguments: trace.arguments,
-                ok: trace.ok,
-              }
+                assigned_agent: planStep.assigned_agent,
+                rationale: planStep.rationale,
+              },
             );
-          },
-        });
 
-        const execRecord: SpecialistExecutionRecord = {
-          step_id: planStep.step_id,
-          title: planStep.title,
-          assigned_agent: planStep.assigned_agent,
-          agent_display_name: specialist.config.display_name,
-          subtask: planStep.subtask,
-          rationale: planStep.rationale,
-          status: specialistRun.status,
-          output:
-            specialistRun.status === "completed"
-              ? specialistRun.final_answer
-              : `Specialist error: ${specialistRun.error || "Unknown failure"}`,
-          tool_calls: specialistRun.tool_calls,
-          iterations: specialistRun.iterations,
-          duration_ms: specialistRun.duration_ms,
-          started_at: stepStart,
-          completed_at: new Date().toISOString(),
-          error: specialistRun.error,
-        };
+            const specialist = createSpecialist(planStep.assigned_agent);
+            const stepStart = new Date().toISOString();
 
-        planStep.status = specialistRun.status === "completed" ? "completed" : "failed";
-        record.specialist_results.push(execRecord);
-        completedOutputs.set(planStep.step_id, execRecord);
+            const relevantDeps =
+              planStep.depends_on.length > 0
+                ? planStep.depends_on
+                    .map((depId) => completedOutputs.get(depId))
+                    .filter((r): r is SpecialistExecutionRecord => Boolean(r))
+                : Array.from(completedOutputs.values());
 
-        emitEvent(
-          "specialist_result",
-          planStep.assigned_agent,
-          "return_result",
-          `${specialist.config.display_name} returned result for "${planStep.title}" (${execRecord.duration_ms}ms)`,
-          {
-            step_id: planStep.step_id,
-            status: execRecord.status,
-            tool_calls: execRecord.tool_calls.length,
-          }
+            const contextBlocks = relevantDeps.map(
+              (dep) =>
+                `[${dep.step_id} — ${dep.agent_display_name} (${dep.title})]:\n${dep.output}`,
+            );
+
+            const specialistRun = await withUsageContext(
+              { runId: taskId, agent: planStep.assigned_agent },
+              () =>
+                specialist.run({
+                  task: `Original User Goal: ${userInput}\n\nYour Assigned Sub-task (${planStep.step_id} — ${planStep.title}):\n${planStep.subtask}`,
+                  context: contextBlocks.length > 0 ? contextBlocks.join("\n\n") : undefined,
+                  onToolCall: (trace) => {
+                    record.tool_calls_count += 1;
+                    emitEvent(
+                      "tool_call",
+                      planStep.assigned_agent,
+                      `tool:${trace.tool_name}`,
+                      `${specialist.config.display_name} called ${trace.tool_name} (${trace.duration_ms}ms)`,
+                      {
+                        step_id: planStep.step_id,
+                        tool_name: trace.tool_name,
+                        arguments: trace.arguments,
+                        ok: trace.ok,
+                      },
+                    );
+                  },
+                }),
+            );
+
+            const execRecord: SpecialistExecutionRecord = {
+              step_id: planStep.step_id,
+              title: planStep.title,
+              assigned_agent: planStep.assigned_agent,
+              agent_display_name: specialist.config.display_name,
+              subtask: planStep.subtask,
+              rationale: planStep.rationale,
+              status: specialistRun.status,
+              output:
+                specialistRun.status === "completed"
+                  ? specialistRun.final_answer
+                  : `Specialist error: ${specialistRun.error || "Unknown failure"}`,
+              tool_calls: specialistRun.tool_calls,
+              iterations: specialistRun.iterations,
+              duration_ms: specialistRun.duration_ms,
+              started_at: stepStart,
+              completed_at: new Date().toISOString(),
+              error: specialistRun.error,
+            };
+
+            planStep.status = specialistRun.status === "completed" ? "completed" : "failed";
+            record.specialist_results.push(execRecord);
+            completedOutputs.set(planStep.step_id, execRecord);
+
+            emitEvent(
+              "specialist_result",
+              planStep.assigned_agent,
+              "return_result",
+              `${specialist.config.display_name} returned result for "${planStep.title}" (${execRecord.duration_ms}ms)`,
+              {
+                step_id: planStep.step_id,
+                status: execRecord.status,
+                tool_calls: execRecord.tool_calls.length,
+              },
+            );
+
+            return { planStep, specialistRun };
+          }),
         );
 
-        if (specialistRun.status === "failed") {
+        const failedItem = waveResults.find((item) => item.specialistRun.status === "failed");
+        if (failedItem) {
           throw new Error(
-            `Specialist '${planStep.assigned_agent}' failed on ${planStep.step_id}: ${specialistRun.error}`
+            `Specialist '${failedItem.planStep.assigned_agent}' failed on ${failedItem.planStep.step_id}: ${failedItem.specialistRun.error}`,
           );
         }
       }
@@ -388,23 +452,55 @@ export class SupervisorOrchestrator {
         "Synthesize a clear, cohesive, executive-ready final answer to the user's request that integrates the verified specialist work cleanly. Include key calculations, code blocks, or recommendations produced by the specialists without unnecessary fluff.",
       ].join("\n\n");
 
-      const finalResponse = await provider.generateText({
-        model: supervisorCfg.model,
-        systemInstruction:
-          "You are the Trellis Supervisor Agent synthesizing verified specialist outputs into a crisp, well-structured final answer.",
-        prompt: synthesisPrompt,
-      });
+      let finalResponse = await withUsageContext({ runId: taskId, agent: "supervisor" }, () =>
+        provider.generateText({
+          model: supervisorCfg.model,
+          systemInstruction:
+            "You are the Trellis Supervisor Agent synthesizing verified specialist outputs into a crisp, well-structured final answer.",
+          prompt: synthesisPrompt,
+        }),
+      );
+
+      // Step 4 (Phase 8 optional): Self-critique reflection loop
+      if (useReflection) {
+        const critique = await runReflectionCritique({
+          runId: taskId,
+          userInput,
+          draftAnswer: finalResponse,
+          specialistResults: record.specialist_results,
+        });
+        record.reflection = {
+          score: critique.score,
+          passed: critique.passed,
+          strengths: critique.strengths,
+          issues: critique.issues,
+          applied_revision: critique.applied_revision,
+          threshold: critique.threshold,
+        };
+        if (critique.applied_revision) {
+          finalResponse = critique.revised_answer;
+        }
+        emitEvent(
+          "reflection",
+          "reviewer",
+          critique.applied_revision ? "reflection_revised" : "reflection_passed",
+          `Self-critique scored ${Math.round(critique.score * 100)}%${critique.applied_revision ? " and refined the final answer" : ""}.`,
+          record.reflection,
+        );
+      }
 
       record.result = finalResponse;
       record.status = "completed";
       record.completed_at = new Date().toISOString();
       record.duration_ms = Date.now() - started;
+      record.usage = getRunUsage(taskId);
 
       logger.info("supervisor", "Task completed successfully", {
         taskId,
         stepsCompleted: record.specialist_results.length,
         toolCalls: record.tool_calls_count,
         durationMs: record.duration_ms,
+        totalTokens: record.usage.total_tokens,
       });
 
       emitEvent(
@@ -421,6 +517,7 @@ export class SupervisorOrchestrator {
       record.error = message;
       record.completed_at = new Date().toISOString();
       record.duration_ms = Date.now() - started;
+      record.usage = getRunUsage(taskId);
 
       logger.error("supervisor", "Supervisor orchestration failed", {
         taskId,

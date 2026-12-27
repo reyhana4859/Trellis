@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { logger } from "../logger.ts";
+import { estimateTokens, recordLLMUsage } from "../telemetry.ts";
 import type { LLMProviderName, ToolDefinition } from "../types.ts";
 
 // Shared Gemini SDK client initialized server-side with required User-Agent telemetry header
@@ -99,6 +100,7 @@ class GeminiProviderAdapter implements LLMProviderAdapter {
       parameters: t.parameters,
     }));
 
+    const started = Date.now();
     const interaction = await ai.interactions.create({
       model: params.model || "gemini-helium",
       input: params.input,
@@ -122,9 +124,26 @@ class GeminiProviderAdapter implements LLMProviderAdapter {
       }
     }
 
+    const outText = interaction.output_text?.trim() ?? "";
+    const rawUsage = (interaction as unknown as {
+      usage?: { input_tokens?: number; output_tokens?: number; total_input_tokens?: number; total_output_tokens?: number };
+    }).usage;
+    const realPrompt = rawUsage?.input_tokens ?? rawUsage?.total_input_tokens;
+    const realCompletion = rawUsage?.output_tokens ?? rawUsage?.total_output_tokens;
+    const hasRealUsage = typeof realPrompt === "number" || typeof realCompletion === "number";
+    recordLLMUsage({
+      provider: "gemini",
+      model: params.model || "gemini-helium",
+      operation: "tool_turn",
+      prompt_tokens: hasRealUsage ? (realPrompt ?? 0) : estimateTokens(`${params.systemInstruction}\n${typeof params.input === "string" ? params.input : JSON.stringify(params.input)}`),
+      completion_tokens: hasRealUsage ? (realCompletion ?? 0) : estimateTokens(outText + JSON.stringify(functionCalls)),
+      estimated: !hasRealUsage,
+      duration_ms: Date.now() - started,
+    });
+
     return {
       interactionId: interaction.id,
-      text: interaction.output_text?.trim() ?? "",
+      text: outText,
       thoughts: extractThoughts(interaction.steps as unknown[] | undefined),
       functionCalls,
     };
@@ -132,6 +151,7 @@ class GeminiProviderAdapter implements LLMProviderAdapter {
 
   public async generateStructuredJson<T>(params: ProviderJsonParams): Promise<T> {
     const ai = getGeminiClient();
+    const started = Date.now();
     const interaction = await ai.interactions.create({
       model: params.model || "gemini-helium",
       input: params.prompt,
@@ -146,6 +166,21 @@ class GeminiProviderAdapter implements LLMProviderAdapter {
     });
 
     const raw = interaction.output_text?.trim() ?? "{}";
+    const rawUsage = (interaction as unknown as {
+      usage?: { input_tokens?: number; output_tokens?: number; total_input_tokens?: number; total_output_tokens?: number };
+    }).usage;
+    const realPrompt = rawUsage?.input_tokens ?? rawUsage?.total_input_tokens;
+    const realCompletion = rawUsage?.output_tokens ?? rawUsage?.total_output_tokens;
+    const hasRealUsage = typeof realPrompt === "number" || typeof realCompletion === "number";
+    recordLLMUsage({
+      provider: "gemini",
+      model: params.model || "gemini-helium",
+      operation: "structured_json",
+      prompt_tokens: hasRealUsage ? (realPrompt ?? 0) : estimateTokens(`${params.systemInstruction}\n${params.prompt}`),
+      completion_tokens: hasRealUsage ? (realCompletion ?? 0) : estimateTokens(raw),
+      estimated: !hasRealUsage,
+      duration_ms: Date.now() - started,
+    });
     return JSON.parse(raw) as T;
   }
 
@@ -155,6 +190,7 @@ class GeminiProviderAdapter implements LLMProviderAdapter {
     prompt: string;
   }): Promise<string> {
     const ai = getGeminiClient();
+    const started = Date.now();
     const interaction = await ai.interactions.create({
       model: params.model || "gemini-helium",
       input: params.prompt,
@@ -162,7 +198,23 @@ class GeminiProviderAdapter implements LLMProviderAdapter {
       generation_config: { thinking_level: "low" },
       store: false,
     });
-    return interaction.output_text?.trim() ?? "";
+    const outText = interaction.output_text?.trim() ?? "";
+    const rawUsage = (interaction as unknown as {
+      usage?: { input_tokens?: number; output_tokens?: number; total_input_tokens?: number; total_output_tokens?: number };
+    }).usage;
+    const realPrompt = rawUsage?.input_tokens ?? rawUsage?.total_input_tokens;
+    const realCompletion = rawUsage?.output_tokens ?? rawUsage?.total_output_tokens;
+    const hasRealUsage = typeof realPrompt === "number" || typeof realCompletion === "number";
+    recordLLMUsage({
+      provider: "gemini",
+      model: params.model || "gemini-helium",
+      operation: "text",
+      prompt_tokens: hasRealUsage ? (realPrompt ?? 0) : estimateTokens(`${params.systemInstruction}\n${params.prompt}`),
+      completion_tokens: hasRealUsage ? (realCompletion ?? 0) : estimateTokens(outText),
+      estimated: !hasRealUsage,
+      duration_ms: Date.now() - started,
+    });
+    return outText;
   }
 }
 
@@ -186,6 +238,7 @@ class OpenAIProviderAdapter implements LLMProviderAdapter {
         ? params.input
         : JSON.stringify(params.input);
 
+    const started = Date.now();
     const res = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -218,6 +271,7 @@ class OpenAIProviderAdapter implements LLMProviderAdapter {
     }
 
     const data = (await res.json()) as {
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
       choices?: Array<{
         message?: {
           content?: string | null;
@@ -235,9 +289,20 @@ class OpenAIProviderAdapter implements LLMProviderAdapter {
       name: tc.function.name,
       arguments: JSON.parse(tc.function.arguments || "{}") as Record<string, unknown>,
     }));
+    const text = msg?.content?.trim() ?? "";
+    const hasUsage = typeof data.usage?.prompt_tokens === "number";
+    recordLLMUsage({
+      provider: "openai",
+      model: params.model,
+      operation: "tool_turn",
+      prompt_tokens: hasUsage ? (data.usage!.prompt_tokens ?? 0) : estimateTokens(`${params.systemInstruction}\n${userText}`),
+      completion_tokens: hasUsage ? (data.usage!.completion_tokens ?? 0) : estimateTokens(text),
+      estimated: !hasUsage,
+      duration_ms: Date.now() - started,
+    });
 
     return {
-      text: msg?.content?.trim() ?? "",
+      text,
       thoughts: [],
       functionCalls,
     };
@@ -245,6 +310,7 @@ class OpenAIProviderAdapter implements LLMProviderAdapter {
 
   public async generateStructuredJson<T>(params: ProviderJsonParams): Promise<T> {
     const key = this.ensureKey();
+    const started = Date.now();
     const res = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -267,9 +333,21 @@ class OpenAIProviderAdapter implements LLMProviderAdapter {
     }
 
     const data = (await res.json()) as {
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
       choices?: Array<{ message?: { content?: string } }>;
     };
-    return JSON.parse(data.choices?.[0]?.message?.content?.trim() || "{}") as T;
+    const content = data.choices?.[0]?.message?.content?.trim() || "{}";
+    const hasUsage = typeof data.usage?.prompt_tokens === "number";
+    recordLLMUsage({
+      provider: "openai",
+      model: params.model,
+      operation: "structured_json",
+      prompt_tokens: hasUsage ? (data.usage!.prompt_tokens ?? 0) : estimateTokens(`${params.systemInstruction}\n${params.prompt}`),
+      completion_tokens: hasUsage ? (data.usage!.completion_tokens ?? 0) : estimateTokens(content),
+      estimated: !hasUsage,
+      duration_ms: Date.now() - started,
+    });
+    return JSON.parse(content) as T;
   }
 
   public async generateText(params: {
@@ -308,6 +386,7 @@ class AnthropicProviderAdapter implements LLMProviderAdapter {
         ? params.input
         : JSON.stringify(params.input);
 
+    const started = Date.now();
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
@@ -329,6 +408,7 @@ class AnthropicProviderAdapter implements LLMProviderAdapter {
     }
 
     const data = (await res.json()) as {
+      usage?: { input_tokens?: number; output_tokens?: number };
       content?: Array<{ type: string; text?: string }>;
     };
     const text = (data.content ?? [])
@@ -336,6 +416,16 @@ class AnthropicProviderAdapter implements LLMProviderAdapter {
       .map((b) => b.text)
       .join("\n")
       .trim();
+    const hasUsage = typeof data.usage?.input_tokens === "number";
+    recordLLMUsage({
+      provider: "anthropic",
+      model: params.model,
+      operation: "tool_turn",
+      prompt_tokens: hasUsage ? (data.usage!.input_tokens ?? 0) : estimateTokens(`${params.systemInstruction}\n${userText}`),
+      completion_tokens: hasUsage ? (data.usage!.output_tokens ?? 0) : estimateTokens(text),
+      estimated: !hasUsage,
+      duration_ms: Date.now() - started,
+    });
 
     return { text, thoughts: [], functionCalls: [] };
   }

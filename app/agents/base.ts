@@ -3,6 +3,7 @@ import { getAgentConfig, loadConfig } from "../config.ts";
 import { getLLMProvider } from "../llm/provider.ts";
 import { logger } from "../logger.ts";
 import { auditLog } from "../audit.ts";
+import { getCurrentUsageContext, withUsageContext } from "../telemetry.ts";
 import { executeTool, getToolsByNames } from "../tools/index.ts";
 import type {
   AgentConfig,
@@ -102,14 +103,19 @@ export class BaseAgent {
     try {
       while (iteration < maxIterations) {
         iteration++;
-        const turn = await provider.runToolTurn({
-          provider: this.config.provider,
-          model: this.config.model,
-          systemInstruction: this.config.system_prompt,
-          input: nextInput,
-          previousInteractionId,
-          tools,
-        });
+        const parentCtx = getCurrentUsageContext();
+        const turn = await withUsageContext(
+          { runId: parentCtx?.runId ?? runId, agent: this.config.name },
+          () =>
+            provider.runToolTurn({
+              provider: this.config.provider,
+              model: this.config.model,
+              systemInstruction: this.config.system_prompt,
+              input: nextInput,
+              previousInteractionId,
+              tools,
+            }),
+        );
 
         previousInteractionId = turn.interactionId;
 

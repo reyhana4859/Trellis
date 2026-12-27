@@ -161,9 +161,11 @@ export interface OrchestrationEvent {
   phase:
     | "supervisor_plan"
     | "delegation"
+    | "parallel_batch"
     | "tool_call"
     | "specialist_result"
     | "supervisor_synthesis"
+    | "reflection"
     | "completed"
     | "error";
   agent: string;
@@ -188,6 +190,22 @@ export interface SupervisorTaskRecord {
   created_at: string;
   completed_at?: string;
   error?: string;
+  parallel_waves?: string[][];
+  reflection?: {
+    score: number;
+    passed: boolean;
+    strengths: string[];
+    issues: string[];
+    applied_revision: boolean;
+    threshold: number;
+  };
+  usage?: {
+    calls: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    estimated_cost_usd: number;
+  };
 }
 
 export type AuditEventType =
@@ -265,4 +283,54 @@ export interface MemoryFactRecord {
   status?: string;
   source_run_id: string;
   created_at?: string;
+}
+
+export interface UsageBreakdownRow {
+  key: string;
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  avg_duration_ms: number;
+  estimated_calls: number;
+}
+
+export interface UsageSummaryResponse {
+  totals: {
+    calls: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    estimated_cost_usd: number;
+    avg_duration_ms: number;
+  };
+  by_agent: UsageBreakdownRow[];
+  by_run: UsageBreakdownRow[];
+  pricing_usd_per_million: Record<string, { inputPerMillionUsd: number; outputPerMillionUsd: number }>;
+}
+
+export interface EvalCaseDefinition {
+  id: string;
+  category: "tools" | "safety" | "planning" | "memory" | "hitl";
+  title: string;
+  description: string;
+}
+
+export interface EvalCaseResult extends EvalCaseDefinition {
+  passed: boolean;
+  score: number;
+  duration_ms: number;
+  detail: string;
+}
+
+export interface EvalRunReport {
+  id: string;
+  mode: "deterministic";
+  overall_score: number;
+  passed_count: number;
+  total_count: number;
+  duration_ms: number;
+  created_at: string;
+  cases: EvalCaseResult[];
 }

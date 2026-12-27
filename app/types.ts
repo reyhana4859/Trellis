@@ -156,11 +156,37 @@ export interface OrchestrationEvent {
   id: string;
   run_id: string;
   timestamp: string;
-  phase: "supervisor_plan" | "delegation" | "tool_call" | "specialist_result" | "supervisor_synthesis" | "completed" | "error";
+  phase:
+    | "supervisor_plan"
+    | "delegation"
+    | "parallel_batch"
+    | "tool_call"
+    | "specialist_result"
+    | "supervisor_synthesis"
+    | "reflection"
+    | "completed"
+    | "error";
   agent: string;
   action: string;
   summary: string;
   detail?: unknown;
+}
+
+export interface TaskUsageSummary {
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
+export interface TaskReflectionSummary {
+  score: number;
+  passed: boolean;
+  strengths: string[];
+  issues: string[];
+  applied_revision: boolean;
+  threshold: number;
 }
 
 export interface SupervisorTaskRecord {
@@ -179,4 +205,7 @@ export interface SupervisorTaskRecord {
   created_at: string;
   completed_at?: string;
   error?: string;
+  parallel_waves?: string[][];
+  reflection?: TaskReflectionSummary;
+  usage?: TaskUsageSummary;
 }
