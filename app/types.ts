@@ -96,6 +96,8 @@ export interface AgentTraceStep {
   timestamp: string;
 }
 
+export interface ActionProposalDraft { action: string; args: Record<string, unknown>; confidence?: number | null; }
+
 export interface AgentRunResult {
   run_id: string;
   agent: string;
@@ -111,6 +113,7 @@ export interface AgentRunResult {
   duration_ms: number;
   created_at: string;
   error?: string;
+  action_proposals?: ActionProposalDraft[];
 }
 
 export type SpecialistName = "researcher" | "coder" | "reviewer";

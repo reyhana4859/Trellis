@@ -4,18 +4,26 @@ import fs from "fs";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { createApiRouter } from "./app/api/routes.ts";
+import { initializeCheckpointer } from "./app/graph/checkpointer.ts";
+import { ensureAuditSchema } from "./app/audit.ts";
+import { ensureEscalationSchema } from "./app/graph/escalations.ts";
 import { loadConfig } from "./app/config.ts";
 import { logger } from "./app/logger.ts";
 
 async function startServer() {
   const app = express();
-  const port = Number(process.env.PORT || 3000);
+  const port = 3000;
   const isProd = process.env.NODE_ENV === "production";
 
   app.use(express.json({ limit: "1mb" }));
 
   // Load Phase 0 YAML + environment configuration at startup
   const cfg = loadConfig();
+  await initializeCheckpointer();
+  if (process.env.DATABASE_URL) {
+    await ensureEscalationSchema();
+    await ensureAuditSchema();
+  }
 
   // Mount Phase 0-2 REST & SSE API routes (/health, /tasks, /api/*)
   app.use(createApiRouter());

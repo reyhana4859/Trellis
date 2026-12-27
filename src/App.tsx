@@ -4,25 +4,30 @@ import { RunHistoryView } from "./components/RunHistoryView";
 import { SingleAgentLab } from "./components/SingleAgentLab";
 import { SupervisorStudio } from "./components/SupervisorStudio";
 import { SystemConfigView } from "./components/SystemConfigView";
+import { HumanReviewView } from "./components/HumanReviewView";
+import { AuditQueueView } from "./components/AuditQueueView";
 import type { ConfigResponse, HealthResponse, SupervisorTaskRecord } from "./types";
 
-type ActiveView = "supervisor" | "single_agent" | "system" | "history";
+type ActiveView = "supervisor" | "single_agent" | "audit_queue" | "system" | "history" | "human_review";
 
 const NAV_ITEMS: Array<{ id: ActiveView; label: string; phaseNote: string }> = [
   { id: "supervisor", label: "Supervisor Studio", phaseNote: "Phase 2" },
   { id: "single_agent", label: "Single Agent Lab", phaseNote: "Phase 1" },
-  { id: "system", label: "System & Config", phaseNote: "Phase 0" },
+  { id: "human_review", label: "Human Review", phaseNote: "Phase 6" },
+  { id: "audit_queue", label: "Audit & Queue", phaseNote: "Phase 7" },
   { id: "history", label: "Run History", phaseNote: "Session" },
+  { id: "system", label: "System & Config", phaseNote: "Phase 0" },
 ];
 
 const ROADMAP_PHASES = [
   { num: 0, name: "Foundation", done: true },
   { num: 1, name: "Single Agent + Tools", done: true },
   { num: 2, name: "Supervisor + Delegation", done: true },
-  { num: 3, name: "Shared Graph State", done: false },
-  { num: 4, name: "Short-term Memory", done: false },
-  { num: 5, name: "Long-term Memory", done: false },
-  { num: 6, name: "Human Escalation", done: false },
+  { num: 3, name: "Shared Graph State", done: true },
+  { num: 4, name: "Short-term Memory", done: true },
+  { num: 5, name: "Long-term Memory", done: true },
+  { num: 6, name: "Human Escalation", done: true },
+  { num: 7, name: "Audit Log + UI + Queue", done: true },
 ];
 
 export function App() {
@@ -265,6 +270,12 @@ export function App() {
               health={health}
               onRefreshSystem={loadSystemData}
             />
+          )}
+
+          {activeView === "human_review" && <HumanReviewView />}
+
+          {activeView === "audit_queue" && (
+            <AuditQueueView onOpenHumanReview={() => setActiveView("human_review")} />
           )}
 
           {activeView === "history" && (

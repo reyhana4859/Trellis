@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "node:crypto";
 import fs from "fs";
 import path from "path";
 import { BaseAgent } from "../agents/base.ts";
@@ -6,6 +7,11 @@ import { loadConfig } from "../config.ts";
 import { SupervisorOrchestrator } from "../graph/supervisor.ts";
 import { logger } from "../logger.ts";
 import { taskStore } from "../store.ts";
+import { getEscalation, listPendingEscalations, resolveEscalation } from "../graph/escalations.ts";
+import { resumeTrellisGraph, runTrellisGraph } from "../graph/workflow.ts";
+import { auditLog, type AuditEventType } from "../audit.ts";
+import { getLongTermMemory } from "../graph/long-term-memory.ts";
+import { taskQueue, type QueueJobMode } from "../queue.ts";
 import { executeTool, listRegisteredTools } from "../tools/index.ts";
 import type { LogLevel } from "../types.ts";
 
@@ -17,7 +23,7 @@ function buildHealthPayload() {
   return {
     status: "ok",
     service: "trellis-orchestrator",
-    phases_completed: [0, 1, 2],
+    phases_completed: [0, 1, 2, 3, 4, 5, 6, 7],
     uptime_seconds: Math.floor((Date.now() - START_TIME) / 1000),
     config_loaded: true,
     config_loaded_at: cfg.loadedAt,
@@ -427,6 +433,191 @@ export function createApiRouter(): express.Router {
   router.get("/api/tasks", listTasksHandler);
   router.get("/tasks/:id", getTaskByIdHandler);
   router.get("/api/tasks/:id", getTaskByIdHandler);
+
+
+  // Phase 6: LangGraph Human-in-the-Loop actions and durable escalation review.
+  router.post("/api/hitl/tasks", async (req, res) => {
+    const task = typeof req.body?.task === "string" ? req.body.task.trim() : "";
+    if (!task) { res.status(400).json({ error: "A non-empty task is required." }); return; }
+    if (task.length > MAX_TASK_LENGTH) { res.status(400).json({ error: `Task exceeds ${MAX_TASK_LENGTH} characters.` }); return; }
+    const threadId = typeof req.body?.thread_id === "string" && req.body.thread_id.trim()
+      ? req.body.thread_id.trim() : crypto.randomUUID();
+    try {
+      const run = await runTrellisGraph(task, threadId);
+      const paused = Boolean((run.result as { __interrupt__?: unknown[] }).__interrupt__?.length);
+      res.status(200).json({ thread_id: threadId, status: paused ? "pending_review" : run.result.status, result: run.result, checkpoint: run.checkpoint });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error("hitl", "LangGraph task failed", { threadId, error: message });
+      res.status(500).json({ error: message, thread_id: threadId });
+    }
+  });
+
+  router.get("/api/hitl/escalations/pending", async (_req, res) => {
+    try { res.json({ escalations: await listPendingEscalations() }); }
+    catch (error) { res.status(500).json({ error: error instanceof Error ? error.message : String(error) }); }
+  });
+
+  router.get("/api/hitl/escalations/:id", async (req, res) => {
+    try {
+      const escalation = await getEscalation(req.params.id);
+      if (!escalation) { res.status(404).json({ error: "Escalation not found." }); return; }
+      res.json({ escalation });
+    } catch (error) { res.status(500).json({ error: error instanceof Error ? error.message : String(error) }); }
+  });
+
+  router.post("/api/hitl/escalations/:id/resolve", async (req, res) => {
+    const decision = req.body?.decision;
+    const feedback = typeof req.body?.feedback === "string" ? req.body.feedback.trim() : "";
+    if (!["approve", "reject", "guidance"].includes(decision)) {
+      res.status(400).json({ error: "decision must be approve, reject, or guidance." }); return;
+    }
+    if (decision !== "approve" && !feedback) {
+      res.status(400).json({ error: "Feedback is required for rejection or guidance." }); return;
+    }
+    const status = decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "guided";
+    try {
+      const escalation = await resolveEscalation(req.params.id, status, feedback);
+      if (!escalation) { res.status(409).json({ error: "Escalation is no longer pending or was already resolved." }); return; }
+      auditLog.record({
+        run_id: escalation.run_id,
+        thread_id: escalation.thread_id,
+        agent: "human_review",
+        action: `human_${status}`,
+        event_type: "escalation",
+        input_summary: `${escalation.proposed_action}`,
+        output_summary: feedback || `Human decision: ${status}`,
+        detail: { escalation_id: escalation.id, decision },
+      });
+      const resumed = await resumeTrellisGraph(escalation.thread_id, { decision, feedback });
+      const paused = Boolean((resumed.result as { __interrupt__?: unknown[] }).__interrupt__?.length);
+      const nextStatus = paused ? "pending_review" : resumed.result.status;
+      taskQueue.syncThreadStatus(escalation.thread_id, {
+        status: paused ? "pending_review" : resumed.result.status === "completed" ? "completed" : "failed",
+        current_agent: paused ? "human_review" : resumed.result.current_agent || "supervisor",
+        final_result: resumed.result.final_answer || "",
+        error: resumed.result.status === "failed" ? resumed.result.errors?.[resumed.result.errors.length - 1] ?? "Resumed run failed." : null,
+      });
+      res.json({ escalation, thread_id: escalation.thread_id, status: nextStatus, result: resumed.result });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error("hitl", "Escalation resolution failed", { escalationId: req.params.id, error: message });
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Phase 7: Audit Event Log & Run Trail Export
+  const VALID_AUDIT_TYPES: AuditEventType[] = [
+    "task",
+    "plan",
+    "delegation",
+    "tool_call",
+    "memory",
+    "decision",
+    "escalation",
+    "queue",
+    "result",
+    "error",
+  ];
+
+  router.get("/api/audit", async (req, res) => {
+    try {
+      const rawType = typeof req.query.event_type === "string" ? req.query.event_type.trim() : "";
+      const event_type = VALID_AUDIT_TYPES.includes(rawType as AuditEventType)
+        ? (rawType as AuditEventType)
+        : undefined;
+      const run_id = typeof req.query.run_id === "string" ? req.query.run_id : undefined;
+      const agent = typeof req.query.agent === "string" ? req.query.agent : undefined;
+      const q = typeof req.query.q === "string" ? req.query.q : undefined;
+      const rawLimit = Number(req.query.limit || 150);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, rawLimit)) : 150;
+
+      const [events, runs] = await Promise.all([
+        auditLog.list({ run_id, agent, event_type, q, limit }),
+        auditLog.summarizeRuns(30),
+      ]);
+      res.json({ events, runs });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  router.get("/api/audit/runs/:runId", async (req, res) => {
+    try {
+      const events = await auditLog.getRunTrail(req.params.runId);
+      res.json({ run_id: req.params.runId, events });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  router.get("/api/audit/runs/:runId/export", async (req, res) => {
+    try {
+      const runId = req.params.runId.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const events = await auditLog.getRunTrail(req.params.runId);
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Content-Disposition", `attachment; filename="trellis-audit-${runId}.json"`);
+      res.send(JSON.stringify({ run_id: req.params.runId, exported_at: new Date().toISOString(), events }, null, 2));
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  // Phase 7: Background Task Queue (async job submission + live status polling)
+  router.post("/api/queue/jobs", (req, res) => {
+    const task = typeof req.body?.task === "string" ? req.body.task.trim() : "";
+    const mode: QueueJobMode = req.body?.mode === "supervisor" ? "supervisor" : "guarded_graph";
+    if (!task) {
+      res.status(400).json({ error: "A non-empty 'task' string is required." });
+      return;
+    }
+    if (task.length > MAX_TASK_LENGTH) {
+      res.status(400).json({ error: `Task exceeds maximum length of ${MAX_TASK_LENGTH} characters.` });
+      return;
+    }
+    const job = taskQueue.enqueue({ task, mode });
+    res.status(202).json({ job, stats: taskQueue.getStats() });
+  });
+
+  router.get("/api/queue/jobs", async (_req, res) => {
+    try {
+      const jobs = await taskQueue.listJobs();
+      res.json({ jobs, stats: taskQueue.getStats() });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  router.get("/api/queue/jobs/:id", async (req, res) => {
+    try {
+      const job = await taskQueue.getJob(req.params.id);
+      if (!job) {
+        res.status(404).json({ error: `Job '${req.params.id}' not found.` });
+        return;
+      }
+      res.json({ job });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  // Blueprint Memory Explorer endpoint (GET /memory and GET /api/memory)
+  const listMemoryHandler: express.RequestHandler = async (req, res) => {
+    try {
+      const rawLimit = Number(req.query.limit || 50);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, rawLimit)) : 50;
+      const facts = await getLongTermMemory().inspect(limit);
+      res.json({
+        backend: process.env.DATABASE_URL ? "postgres+chroma" : "in-memory",
+        facts,
+      });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  router.get("/memory", listMemoryHandler);
+  router.get("/api/memory", listMemoryHandler);
 
   return router;
 }

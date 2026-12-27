@@ -189,3 +189,80 @@ export interface SupervisorTaskRecord {
   completed_at?: string;
   error?: string;
 }
+
+export type AuditEventType =
+  | "task"
+  | "plan"
+  | "delegation"
+  | "tool_call"
+  | "memory"
+  | "decision"
+  | "escalation"
+  | "queue"
+  | "result"
+  | "error";
+
+export interface AuditEventRecord {
+  id: string;
+  run_id: string;
+  thread_id?: string | null;
+  agent: string;
+  action: string;
+  event_type: AuditEventType;
+  input_summary: string;
+  output_summary: string;
+  detail?: unknown;
+  duration_ms?: number | null;
+  timestamp: string;
+}
+
+export interface AuditRunSummary {
+  run_id: string;
+  event_count: number;
+  agents: string[];
+  last_event_at: string;
+  has_error: boolean;
+  has_escalation: boolean;
+  latest_action: string;
+}
+
+export type QueueJobMode = "guarded_graph" | "supervisor";
+export type QueueJobStatus = "queued" | "running" | "pending_review" | "completed" | "failed";
+
+export interface QueueJobRecord {
+  id: string;
+  run_id: string | null;
+  thread_id: string;
+  mode: QueueJobMode;
+  task: string;
+  status: QueueJobStatus;
+  current_agent: string;
+  final_result: string;
+  error: string | null;
+  duration_ms: number;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+export interface QueueStats {
+  concurrency: number;
+  queued: number;
+  running: number;
+  pending_review: number;
+  completed: number;
+  failed: number;
+  total: number;
+}
+
+export interface MemoryFactRecord {
+  fact_id: string;
+  entity: string;
+  entity_type: string;
+  content: string;
+  confidence: number;
+  status?: string;
+  source_run_id: string;
+  created_at?: string;
+}

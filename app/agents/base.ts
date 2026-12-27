@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { getAgentConfig, loadConfig } from "../config.ts";
 import { getLLMProvider } from "../llm/provider.ts";
 import { logger } from "../logger.ts";
+import { auditLog } from "../audit.ts";
 import { executeTool, getToolsByNames } from "../tools/index.ts";
 import type {
   AgentConfig,
@@ -17,6 +18,7 @@ export interface AgentRunOptions {
   maxIterations?: number;
   onToolCall?: (trace: ToolCallTrace) => void;
   onStep?: (step: AgentTraceStep) => void;
+  deferToolExecution?: boolean;
 }
 
 /**
@@ -56,6 +58,24 @@ export class BaseAgent {
         timestamp: new Date().toISOString(),
       };
       steps.push(fullStep);
+      auditLog.record({
+        run_id: runId,
+        agent: this.config.name,
+        action: step.type,
+        event_type:
+          step.type === "tool_call" || step.type === "tool_result"
+            ? "tool_call"
+            : step.type === "final_answer"
+            ? "result"
+            : step.type === "error"
+            ? "error"
+            : "decision",
+        input_summary: step.type === "tool_call" ? JSON.stringify(step.data ?? {}) : options.task.slice(0, 180),
+        output_summary: step.summary,
+        detail: step.data,
+        duration_ms: step.duration_ms,
+        timestamp: fullStep.timestamp,
+      });
       options.onStep?.(fullStep);
       return fullStep;
     };
@@ -112,6 +132,26 @@ export class BaseAgent {
             data: { length: finalAnswer.length },
           });
           break;
+        }
+
+        // Phase 6 LangGraph agents may only propose actions. The graph risk gate owns execution.
+        if (options.deferToolExecution) {
+          const action_proposals = turn.functionCalls.map((call) => ({
+            action: call.name,
+            args: call.arguments ?? {},
+            confidence: null,
+          }));
+          for (const proposal of action_proposals) {
+            recordStep({ type: "tool_call", iteration, agent: this.config.name,
+              summary: `Proposed action '${proposal.action}' (awaiting risk gate)`, data: proposal.args });
+          }
+          return {
+            run_id: runId, agent: this.config.name, agent_display_name: this.config.display_name,
+            provider: this.config.provider, model: this.config.model, task: options.task,
+            status: "completed", final_answer: "Action proposal(s) returned to the LangGraph risk gate.",
+            iterations: iteration, tool_calls: [], steps, duration_ms: Date.now() - started,
+            created_at: new Date(started).toISOString(), action_proposals,
+          };
         }
 
         // Execute all requested tool calls in parallel and feed results back into the next turn

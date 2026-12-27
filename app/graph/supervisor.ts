@@ -5,6 +5,7 @@ import { ReviewerAgent } from "../agents/reviewer.ts";
 import { getAgentConfig } from "../config.ts";
 import { getLLMProvider } from "../llm/provider.ts";
 import { logger } from "../logger.ts";
+import { auditLog } from "../audit.ts";
 import { taskStore } from "../store.ts";
 import type {
   OrchestrationEvent,
@@ -149,6 +150,28 @@ export class SupervisorOrchestrator {
       record.events.push(ev);
       record.duration_ms = Date.now() - started;
       taskStore.saveTask(record);
+      auditLog.record({
+        run_id: taskId,
+        agent,
+        action,
+        event_type:
+          phase === "supervisor_plan"
+            ? "plan"
+            : phase === "delegation"
+            ? "delegation"
+            : phase === "tool_call"
+            ? "tool_call"
+            : phase === "completed" || phase === "supervisor_synthesis"
+            ? "result"
+            : phase === "error"
+            ? "error"
+            : "decision",
+        input_summary: phase === "supervisor_plan" ? userInput : action,
+        output_summary: summary,
+        detail,
+        duration_ms: phase === "completed" ? record.duration_ms : undefined,
+        timestamp: ev.timestamp,
+      });
       callbacks?.onEvent?.(ev);
       callbacks?.onUpdate?.(structuredClone(record));
     };

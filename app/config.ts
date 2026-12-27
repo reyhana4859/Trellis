@@ -83,7 +83,7 @@ export function loadConfig(forceReload = false): RuntimeConfig {
   }
 
   cachedConfig = {
-    port: Number(process.env.PORT || 3000),
+    port: Number(process.env.DEFAULT_APP_PORT || 3000),
     logLevel: process.env.LOG_LEVEL || "info",
     defaultProvider: envDefaultProvider,
     providersAvailable,
